@@ -5,7 +5,8 @@ const cfg=window.FIREBASE_CONFIG;
 if(!cfg||!cfg.apiKey||/PASTE/.test(cfg.apiKey)){F.msg='لم تُكمل الإعداد: الصق بيانات مشروع Firebase في ملف config.js.';F.start=()=>F.on();F.use=async()=>null;return F}
 const app=firebase.initializeApp(cfg),auth=app.auth(),fs=app.firestore(),FP=firebase.firestore.FieldPath;
 fs.settings({ignoreUndefinedProperties:true,merge:true});
-fs.enablePersistence({synchronizeTabs:true}).catch(e=>console.warn('persistence',e.code));
+/* لكل تبويب اتصاله. مشاركة التبويبات تجعل تبويباً يقرأ بحساب تبويب آخر. الحفظ بلا إنترنت يعمل في أول تبويب يُفتح */
+fs.enablePersistence().catch(e=>console.warn('persistence',e.code));
 const obj=v=>v&&typeof v=='object'&&!Array.isArray(v);
 /* Firestore لا يقبل مصفوفة داخل مصفوفة، فتُحفظ نصاً وتُعاد عند القراءة */
 const enc=v=>Array.isArray(v)?v.some(Array.isArray)?{_j:JSON.stringify(v)}:v.map(enc):obj(v)?Object.fromEntries(Object.entries(v).filter(x=>x[1]!==undefined).map(([k,x])=>[k,enc(x)])):v;
@@ -40,15 +41,17 @@ async function write(op,p,d,s){const r=fs.doc(base()+p),fl=op=='update'?flat(d):
    delete n._l;const z=diff(n,old);if(c.exists&&!Object.keys(z.a).length&&!Object.keys(z.b).length)return;if(op=='set')b.set(r,{...n,_l:id});else b.update(r,...fl,new FP('_l'),id)}
   const L=line0({p,op:op=='delete'?'delete':c.exists?'update':'create',...diff(n,old,op=='delete'?[]:nest)});if(op!='delete'&&nest.length)L.n=Object.fromEntries(nest.map(k=>[k,diff(n[k]||{},old[k]||{})]));if(s)L.s=s;if(F.quiet)L.via='restore';b.set(fs.doc(base()+'log/'+id),L);
   const q=b.commit();let bad=null;q.catch(e=>bad=e);try{return await save(q,p)}catch(e){if(bad?.code!='permission-denied'||i>=2)throw e;await new Promise(r=>setTimeout(r,200*(i+1)))}}}
+/* إذا انقطعت المتابعة الحية بخطأ تُعاد وحدها، قبل إظهار الخطأ */
+const live=(q,m,f,g)=>{let off,dead=false,n=0;const go=()=>{off=q.onSnapshot({includeMetadataChanges:true},s=>{n=0;f(m(s))},e=>{if(dead)return;console.warn('live',e.code);if(++n>4)return g?.(err(e));setTimeout(()=>dead||go(),1200*n)})};go();return()=>{dead=true;off()}};
 const doc=p=>{const r=fs.doc(base()+p);return{id:r.id,path:p,
  get:()=>r.get().then(sn,e=>{throw err(e)}),
  set:d=>write('set',p,d),update:d=>write('update',p,d),delete:s=>write('delete',p,null,s),
  /* قفل قصير يمنع كاشيرين من تحصيل الطاولة نفسها. يحتاج إلى إنترنت */
  acquire:async o=>{if(!F.net)throw{code:'unavailable',message:'offline'};const l=fs.doc(base()+'locks/'+p.replace(/\//g,'_'));try{return await Promise.race([new Promise((_,k)=>setTimeout(()=>k({code:'unavailable',message:'timeout'}),9000)),fs.runTransaction(async t=>{const c=(await t.get(l)).data(),now=Date.now();if(c&&c.h!=o.holder&&c.e>now)return{acquired:false};t.set(l,{h:o.holder,e:now+(o.ttlMs||30000)});return{acquired:true}})])}catch(e){throw err(e)}},
- onSnapshot:(f,g)=>r.onSnapshot({includeMetadataChanges:true},d=>f(sn(d)),e=>g?.(err(e)))}};
+ onSnapshot:(f,g)=>live(r,sn,f,g)}};
 const col=q=>({where:(a,o,v)=>col(q.where(a,o,v)),since:t=>col(q.where('t','>=',firebase.firestore.Timestamp.fromMillis(t))),
  get:()=>q.get().then(s=>({docs:s.docs.map(sn),metadata:s.metadata}),e=>{throw err(e)}),
- onSnapshot:(f,g)=>q.onSnapshot({includeMetadataChanges:true},s=>f({docs:s.docs.map(sn),metadata:{fromCache:s.metadata.fromCache}}),e=>g?.(err(e)))});
+ onSnapshot:(f,g)=>live(q,s=>({docs:s.docs.map(sn),metadata:{fromCache:s.metadata.fromCache}}),f,g)});
 F.db={doc,collection:p=>col(fs.collection(base()+p))};
 /* الصور تُحفظ في Firestore نفسه */
 const IM=new Map(),BL='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
